@@ -18,6 +18,7 @@
 #include <curl/curl.h>
 #include <locale.h>
 #include <libintl.h>
+#include <algorithm>
 #include <cstdio>
 #include <iostream>
 
@@ -93,6 +94,29 @@ int main(int argc, char **argv) {
         splash_timer.start();
         app.processEvents();
 
+        // Set up maximum duration timer to close splash after 10 seconds
+        constexpr qint64 maximum_duration_ms = 10000;
+        bool splash_force_closed = false;
+        MainApp* main_app_ptr = nullptr;
+        QTimer* min_duration_timer = nullptr;
+        QTimer max_duration_timer;
+        max_duration_timer.setSingleShot(true);
+        max_duration_timer.callOnTimeout([&splash, &main_app_ptr, &splash_force_closed, &min_duration_timer]() {
+            if (splash.isVisible()) {
+                splash_force_closed = true;
+                // Cancel any pending minimum duration timer
+                if (min_duration_timer != nullptr && min_duration_timer->isActive()) {
+                    min_duration_timer->stop();
+                }
+                if (main_app_ptr != nullptr) {
+                    splash.finish(main_app_ptr);
+                } else {
+                    splash.close();
+                }
+            }
+        });
+        max_duration_timer.start(maximum_duration_ms);
+
         Settings settings;
         settings.load();
 
@@ -107,17 +131,35 @@ int main(int argc, char **argv) {
         }
 
         MainApp main_app(settings);
+        main_app_ptr = &main_app;
         main_app.run();
 
-        constexpr qint64 minimum_duration_ms = 3300;
-        const qint64 elapsed_ms = splash_timer.elapsed();
-        if (elapsed_ms < minimum_duration_ms) {
-            const int remaining_ms = static_cast<int>(minimum_duration_ms - elapsed_ms);
-            QTimer::singleShot(remaining_ms, &splash, [&splash, &main_app]() {
+        // Only handle splash closing if it hasn't been force-closed by the max duration timer
+        if (!splash_force_closed && splash.isVisible()) {
+            max_duration_timer.stop();
+            constexpr qint64 minimum_duration_ms = 3300;
+            const qint64 elapsed_ms = splash_timer.elapsed();
+            const qint64 remaining_until_max = maximum_duration_ms - elapsed_ms;
+            
+            if (elapsed_ms < minimum_duration_ms) {
+                // Ensure we don't exceed maximum duration
+                const int remaining_ms = static_cast<int>(std::min(minimum_duration_ms - elapsed_ms, remaining_until_max));
+                if (remaining_ms > 0) {
+                    QTimer* timer = new QTimer(&splash);
+                    timer->setSingleShot(true);
+                    min_duration_timer = timer;
+                    timer->callOnTimeout([&splash, &main_app, &splash_force_closed]() {
+                        if (!splash_force_closed && splash.isVisible()) {
+                            splash.finish(&main_app);
+                        }
+                    });
+                    timer->start(remaining_ms);
+                } else {
+                    splash.finish(&main_app);
+                }
+            } else {
                 splash.finish(&main_app);
-            });
-        } else {
-            splash.finish(&main_app);
+            }
         }
 
         int result = app.exec();
